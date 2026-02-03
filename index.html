@@ -6,7 +6,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="theme-color" content="#ffffff">
-    <title>DompetKu - Mobile</title>
+    <title>DompetKu - Mobile Pro</title>
     
     <!-- LIBRARIES -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -48,55 +48,108 @@
         let chartInstance = null;
 
         // ==========================================
-        // 2. AUTH LOGIC
+        // 2. HELPER FUNCTIONS (DEFINED FIRST)
         // ==========================================
-        window.handleLogin = async () => {
-            const pin = document.getElementById('pinInput').value;
-            if (pin !== "1234") {
-                document.getElementById('loginError').classList.remove('hidden');
-                return;
-            }
-            document.getElementById('loginBtn').innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-            try {
-                if (Object.keys(yourFirebaseConfig).length > 0) {
-                     await signInAnonymously(auth);
-                } else {
-                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                        await signInWithCustomToken(auth, __initial_auth_token);
-                    } else {
-                        await signInAnonymously(auth);
-                    }
-                }
-            } catch (error) {
-                alert("Login Error: " + error.message);
-                document.getElementById('loginBtn').textContent = 'Masuk';
+        
+        // Memperbaiki Error: Mendefinisikan populateMonthFilter secara global
+        window.populateMonthFilter = () => {
+            const select = document.getElementById('filterMonth');
+            if (!select) return;
+            
+            const currentVal = select.value;
+            // Ambil bulan unik dari transaksi yang ada
+            const uniqueMonths = [...new Set(transactions.map(t => t.date.substring(0, 7)))].sort().reverse();
+            
+            select.innerHTML = '<option value="all">Semua Bulan</option>';
+            uniqueMonths.forEach(m => {
+                const dateObj = new Date(m + "-01");
+                // Fallback jika date invalid
+                const label = !isNaN(dateObj) 
+                    ? dateObj.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }) 
+                    : m;
+                
+                const opt = document.createElement('option');
+                opt.value = m;
+                opt.textContent = label;
+                select.appendChild(opt);
+            });
+            
+            // Restore selection jika masih valid, jika tidak reset ke all
+            if ([...select.options].some(o => o.value === currentVal)) {
+                select.value = currentVal;
+            } else {
+                select.value = 'all';
             }
         };
 
-        window.handleLogout = async () => {
-            if(confirm("Logout?")) await signOut(auth);
+        // Memperbaiki Error: Mendefinisikan applyFilters secara global
+        window.applyFilters = () => {
+            // Cukup panggil renderUI karena renderUI membaca nilai filter langsung dari DOM
+            window.renderUI();
         };
 
+        // ==========================================
+        // 3. AUTH LOGIC (STRICT MODE)
+        // ==========================================
+        
         onAuthStateChanged(auth, (user) => {
             currentUser = user;
-            const loginScreen = document.getElementById('loginScreen');
-            const appScreen = document.getElementById('app');
-
-            if (user) {
-                loginScreen.classList.add('hidden');
-                appScreen.classList.remove('hidden');
-                initDataListener();
-            } else {
-                loginScreen.classList.remove('hidden');
-                appScreen.classList.add('hidden');
-                if (unsubscribeSnapshot) unsubscribeSnapshot();
+            if (!user) {
                 transactions = [];
-                renderUI();
+                if (unsubscribeSnapshot) unsubscribeSnapshot();
             }
         });
 
+        window.handleLogin = async () => {
+            const pin = document.getElementById('pinInput').value;
+            const btn = document.getElementById('loginBtn');
+            const errorMsg = document.getElementById('loginError');
+
+            if (pin !== "1234") {
+                errorMsg.classList.remove('hidden');
+                document.getElementById('pinInput').value = '';
+                return;
+            }
+
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Memuat...';
+            errorMsg.classList.add('hidden');
+
+            try {
+                if (!currentUser) {
+                    if (Object.keys(yourFirebaseConfig).length > 0) {
+                         await signInAnonymously(auth);
+                    } else {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    }
+                }
+                openApp();
+            } catch (error) {
+                alert("Login Error: " + error.message);
+            } finally {
+                btn.textContent = 'Buka Gembok';
+            }
+        };
+
+        function openApp() {
+            document.getElementById('loginScreen').classList.add('hidden');
+            document.getElementById('app').classList.remove('hidden');
+            initDataListener();
+            showToast("Login Berhasil", "success");
+        }
+
+        window.handleLogout = async () => {
+            if(confirm("Keluar dari aplikasi?")) {
+                await signOut(auth);
+                window.location.reload();
+            }
+        };
+
         // ==========================================
-        // 3. FIRESTORE LOGIC (PUBLIC)
+        // 4. FIRESTORE LOGIC
         // ==========================================
         function initDataListener() {
             const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'transactions'));
@@ -106,9 +159,19 @@
             unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
                 transactions = [];
                 snapshot.forEach((doc) => transactions.push({ id: doc.id, ...doc.data() }));
-                transactions.sort((a, b) => new Date(b.date) - new Date(a.date)); // Sort Client Side
-                renderUI();
+                transactions.sort((a, b) => new Date(b.date) - new Date(a.date));
+                
+                // Panggil fungsi yang sudah didefinisikan di atas
+                if (window.populateMonthFilter) window.populateMonthFilter();
+                if (window.renderUI) window.renderUI();
+                
                 document.getElementById('loadingSkeleton').classList.add('hidden');
+            }, (error) => {
+                 if (error.code === 'permission-denied') {
+                    alert("Akses Database Ditolak. Harap ubah Rules Firebase ke Test Mode.");
+                } else {
+                    console.error(error);
+                }
             });
         }
 
@@ -134,11 +197,10 @@
                 document.getElementById('date').valueAsDate = new Date();
                 toggleCategoryOptions();
                 
-                // Close modal if on mobile
                 toggleAddModal(false);
-                showToast("Berhasil disimpan", "success");
+                showToast("Data Tersimpan", "success");
             } catch (error) {
-                alert("Error: " + error.message);
+                alert("Gagal menyimpan: " + error.message);
             } finally {
                 btn.innerHTML = originalText;
                 btn.disabled = false;
@@ -146,70 +208,96 @@
         };
 
         window.handleDelete = async (docId) => {
-            if(confirm("Hapus data ini?")) {
-                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'transactions', docId));
-                showToast("Data dihapus", "success");
+            if(confirm("Hapus data ini permanen?")) {
+                try {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'transactions', docId));
+                    showToast("Data Terhapus", "success");
+                } catch(e) {
+                    showToast("Gagal hapus", "error");
+                }
             }
         };
 
         // ==========================================
-        // 4. UI RENDER & MOBILE OPTIMIZATIONS
+        // 5. RENDER LOGIC
         // ==========================================
-        function renderUI() {
-            const list = document.getElementById('transactionList');
-            list.innerHTML = '';
-
-            const income = transactions.filter(t => t.type === 'income').reduce((a, b) => a + b.amount, 0);
-            const expense = transactions.filter(t => t.type === 'expense').reduce((a, b) => a + b.amount, 0);
+        window.renderUI = () => {
+            // 1. Render Dashboard List (Tampilkan semua atau 5 terbaru, di sini kita tampilkan semua agar konsisten)
+            renderToList('transactionList', transactions); 
             
-            document.getElementById('displayIncome').textContent = formatRupiah(income);
-            document.getElementById('displayExpense').textContent = formatRupiah(expense);
-            document.getElementById('displayBalance').textContent = formatRupiah(income - expense);
+            // 2. Logic for History List (Filtered)
+            const m = document.getElementById('filterMonth') ? document.getElementById('filterMonth').value : 'all';
+            const t = document.getElementById('filterType') ? document.getElementById('filterType').value : 'all';
+            const s = document.getElementById('searchInput') ? document.getElementById('searchInput').value.toLowerCase() : '';
+            
+            const filtered = transactions.filter(tx => {
+                const matchM = m === 'all' || tx.date.startsWith(m);
+                const matchT = t === 'all' || tx.type === t;
+                const matchS = (tx.note||'').toLowerCase().includes(s) || tx.category.toLowerCase().includes(s) || tx.amount.toString().includes(s);
+                return matchM && matchT && matchS;
+            });
+            
+            renderToList('historyList', filtered);
+            
+            // 3. Update Stats
+            const inc = transactions.filter(x => x.type === 'income').reduce((a,b)=>a+b.amount, 0);
+            const exp = transactions.filter(x => x.type === 'expense').reduce((a,b)=>a+b.amount, 0);
+            
+            if(document.getElementById('displayIncome')) document.getElementById('displayIncome').textContent = formatRupiah(inc);
+            if(document.getElementById('displayExpense')) document.getElementById('displayExpense').textContent = formatRupiah(exp);
+            if(document.getElementById('displayBalance')) document.getElementById('displayBalance').textContent = formatRupiah(inc - exp);
+            if(document.getElementById('dataCount')) document.getElementById('dataCount').textContent = filtered.length + " Transaksi";
+            
+            updateChart(inc, exp);
+        };
 
-            if (transactions.length === 0) {
+        function renderToList(elementId, data) {
+            const list = document.getElementById(elementId);
+            if(!list) return;
+            list.innerHTML = '';
+            
+            if (data.length === 0) {
                 list.innerHTML = `
-                    <div class="flex flex-col items-center justify-center py-12 text-gray-400">
-                        <i class="fa-solid fa-receipt text-4xl mb-3 opacity-20"></i>
-                        <p class="text-sm">Belum ada transaksi</p>
+                    <div class="flex flex-col items-center justify-center py-12 text-gray-400 opacity-60">
+                        <i class="fa-solid fa-box-open text-3xl mb-3"></i>
+                        <p class="text-sm font-medium">Belum ada data</p>
                     </div>`;
-            } else {
-                transactions.forEach(t => {
-                    const isIncome = t.type === 'income';
-                    const colorClass = isIncome ? 'text-emerald-600' : 'text-rose-600';
-                    const bgIcon = isIncome ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600' : 'bg-rose-100 dark:bg-rose-900/30 text-rose-600';
-                    const icon = getIcon(t.category);
-
-                    // MOBILE CARD STYLE
-                    const item = document.createElement('div');
-                    item.className = "flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl mb-3 shadow-sm border border-gray-100 dark:border-gray-700 active:scale-[0.98] transition-transform";
-                    item.innerHTML = `
-                        <div class="flex items-center gap-4">
-                            <div class="w-12 h-12 rounded-full ${bgIcon} flex items-center justify-center text-lg shadow-sm">
-                                <i class="fa-solid ${icon}"></i>
-                            </div>
-                            <div>
-                                <h4 class="font-bold text-gray-800 dark:text-gray-100 text-sm">${t.category}</h4>
-                                <p class="text-xs text-gray-500 mt-0.5">${t.note || formatDate(t.date)}</p>
-                            </div>
-                        </div>
-                        <div class="text-right">
-                            <p class="font-bold ${colorClass} text-sm">${isIncome ? '+' : '-'} ${formatK(t.amount)}</p>
-                            <button onclick="handleDelete('${t.id}')" class="text-xs text-gray-300 hover:text-red-500 px-2 py-1 -mr-2">
-                                <i class="fa-solid fa-trash"></i>
-                            </button>
-                        </div>
-                    `;
-                    list.appendChild(item);
-                });
+                return;
             }
-            updateChart(income, expense);
+
+            data.forEach(t => {
+                const isInc = t.type === 'income';
+                const color = isInc ? 'text-emerald-600' : 'text-rose-600';
+                const bg = isInc ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600' : 'bg-rose-100 dark:bg-rose-900/30 text-rose-600';
+                const icon = getIcon(t.category);
+                
+                const div = document.createElement('div');
+                div.className = "flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 active:scale-[0.98] transition-transform";
+                div.innerHTML = `
+                    <div class="flex items-center gap-4">
+                        <div class="w-12 h-12 rounded-full ${bg} flex items-center justify-center text-lg shadow-sm">
+                            <i class="fa-solid ${icon}"></i>
+                        </div>
+                        <div>
+                            <h4 class="font-bold text-gray-800 dark:text-gray-100 text-sm">${t.category}</h4>
+                            <p class="text-xs text-gray-500 mt-0.5 line-clamp-1">${t.note || formatDate(t.date)} • ${formatDate(t.date)}</p>
+                        </div>
+                    </div>
+                    <div class="text-right">
+                        <p class="font-bold ${color} text-sm">${isInc ? '+' : '-'} ${formatK(t.amount)}</p>
+                        <button onclick="handleDelete('${t.id}')" class="text-xs text-gray-300 hover:text-red-500 px-2 py-1 -mr-2 mt-1">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
+                `;
+                list.appendChild(div);
+            });
         }
 
         function updateChart(inc, exp) {
             const ctx = document.getElementById('balanceChart').getContext('2d');
             if (chartInstance) chartInstance.destroy();
             
-            // Doughnut Chart for cleaner mobile look
             chartInstance = new Chart(ctx, {
                 type: 'doughnut',
                 data: {
@@ -230,20 +318,44 @@
             });
         }
 
+        // Export Function
+        window.exportData = () => {
+            if(!transactions.length) return showToast("Tidak ada data", "error");
+            
+            const headers = ["Tanggal", "Tipe", "Kategori", "Nominal", "Catatan"];
+            const csvContent = [
+                headers.join(","),
+                ...transactions.map(t => [
+                    t.date,
+                    t.type,
+                    `"${t.category}"`,
+                    t.amount,
+                    `"${t.note}"`
+                ].join(","))
+            ].join("\n");
+
+            const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = `DompetKu_Laporan_${new Date().toISOString().slice(0,10)}.csv`;
+            link.click();
+            
+            toggleProfile(false);
+        };
+
         // UTILS
         const formatRupiah = (n) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(n);
         const formatK = (n) => {
             if(n >= 1000000) return (n/1000000).toFixed(1) + 'Jt';
             if(n >= 1000) return (n/1000).toFixed(0) + 'Rb';
-            return n;
+            return new Intl.NumberFormat('id-ID').format(n);
         };
         const formatDate = (s) => new Date(s).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
         const getIcon = (cat) => {
-            const map = { 'Makanan': 'fa-burger', 'Transportasi': 'fa-gas-pump', 'Gaji': 'fa-sack-dollar', 'Belanja': 'fa-bag-shopping', 'Investasi': 'fa-chart-line' };
+            const map = { 'Makanan': 'fa-burger', 'Transportasi': 'fa-gas-pump', 'Gaji': 'fa-sack-dollar', 'Belanja': 'fa-bag-shopping', 'Investasi': 'fa-chart-line', 'Hiburan': 'fa-film', 'Kesehatan': 'fa-notes-medical', 'Tagihan': 'fa-file-invoice-dollar' };
             return map[cat] || 'fa-note-sticky';
         };
         
-        // Show Toast
         function showToast(msg, type) {
             const toast = document.getElementById('toast');
             toast.querySelector('span').textContent = msg;
@@ -251,9 +363,20 @@
             setTimeout(() => toast.classList.add('translate-y-20', 'opacity-0'), 2500);
         }
 
-        // Expose functions
+        // UI Toggles
         window.toggleAddModal = (show) => {
             const modal = document.getElementById('addModal');
+            if(show) {
+                modal.classList.remove('hidden');
+                setTimeout(() => modal.firstElementChild.classList.remove('translate-y-full'), 10);
+            } else {
+                modal.firstElementChild.classList.add('translate-y-full');
+                setTimeout(() => modal.classList.add('hidden'), 300);
+            }
+        };
+
+        window.toggleProfile = (show) => {
+            const modal = document.getElementById('profileModal');
             if(show) {
                 modal.classList.remove('hidden');
                 setTimeout(() => modal.firstElementChild.classList.remove('translate-y-full'), 10);
@@ -269,10 +392,12 @@
             
             document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('text-primary'));
             document.getElementById('btn-'+tabId).classList.add('text-primary');
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
         };
     </script>
 
-    <!-- TAILWIND & THEME -->
+    <!-- CONFIG TAILWIND & THEME -->
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -288,11 +413,14 @@
             }
         }
         
-        // Auto Dark Mode based on System
-        if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        if (localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
             document.documentElement.classList.add('dark');
-            document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0f172a');
         }
+
+        window.toggleDarkMode = () => {
+            document.documentElement.classList.toggle('dark');
+            localStorage.theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+        };
 
         const CATEGORIES = {
             income: ["Gaji", "Bonus", "Investasi", "Hadiah", "Lainnya"],
@@ -317,208 +445,280 @@
     </script>
 
     <style>
-        /* iOS Smoothness */
         body { -webkit-tap-highlight-color: transparent; }
         .glass-nav {
-            background: rgba(255, 255, 255, 0.85);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
         }
         .dark .glass-nav {
-            background: rgba(15, 23, 42, 0.85);
+            background: rgba(15, 23, 42, 0.9);
         }
-        /* Hide scrollbar but keep functionality */
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
     </style>
 </head>
 <body class="bg-gray-50 dark:bg-dark text-gray-800 dark:text-gray-100 font-sans pb-24 select-none">
 
     <!-- 1. LOGIN SCREEN -->
-    <div id="loginScreen" class="fixed inset-0 z-50 flex flex-col justify-center items-center bg-white dark:bg-dark px-6 transition-all duration-500">
+    <div id="loginScreen" class="fixed inset-0 z-[100] flex flex-col justify-center items-center bg-white dark:bg-dark px-6 transition-all duration-500">
         <div class="w-20 h-20 bg-primary rounded-[2rem] flex items-center justify-center mb-8 shadow-2xl shadow-primary/30 rotate-3">
-            <i class="fa-solid fa-wallet text-3xl text-white"></i>
+            <i class="fa-solid fa-shield-halved text-3xl text-white"></i>
         </div>
-        <h1 class="text-3xl font-bold mb-2">DompetKu</h1>
-        <p class="text-gray-400 mb-10 text-center text-sm">Kelola keuangan bersama tim/keluarga dengan mudah.</p>
+        <h1 class="text-3xl font-bold mb-2">DompetKu Pro</h1>
+        <p class="text-gray-400 mb-10 text-center text-sm">Keamanan aktif. Masukkan PIN untuk akses.</p>
         
         <div class="w-full max-w-xs space-y-4">
-            <input type="password" id="pinInput" placeholder="Masukkan PIN (1234)" 
-                class="w-full px-4 py-4 rounded-2xl bg-gray-50 dark:bg-surface border border-gray-100 dark:border-gray-700 text-center text-xl tracking-[0.5em] focus:ring-2 focus:ring-primary outline-none transition-all">
+            <input type="password" id="pinInput" placeholder="••••" maxlength="4"
+                class="w-full px-4 py-4 rounded-2xl bg-gray-50 dark:bg-surface border border-gray-100 dark:border-gray-700 text-center text-2xl tracking-[1em] focus:ring-2 focus:ring-primary outline-none transition-all placeholder:tracking-normal">
             <button id="loginBtn" onclick="handleLogin()" 
                 class="w-full bg-primary text-white py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/30 active:scale-95 transition-transform">
-                Masuk Aplikasi
+                Buka Gembok
             </button>
-            <p id="loginError" class="text-red-500 text-xs text-center hidden mt-2">PIN Salah</p>
+            <p id="loginError" class="text-red-500 text-xs text-center hidden mt-2 animate-bounce bg-red-100 dark:bg-red-900/20 py-2 rounded-lg">PIN Salah! Coba lagi.</p>
         </div>
+        <p class="absolute bottom-8 text-xs text-gray-300">Default PIN: 1234</p>
     </div>
 
     <!-- 2. MAIN APP -->
     <div id="app" class="hidden min-h-screen">
         
-        <!-- TOP HEADER -->
-        <header class="sticky top-0 z-30 px-6 pt-12 pb-4 bg-gray-50/90 dark:bg-dark/90 backdrop-blur-md flex justify-between items-center">
+        <!-- HEADER -->
+        <header class="sticky top-0 z-30 px-6 pt-12 pb-4 bg-gray-50/90 dark:bg-dark/90 backdrop-blur-md flex justify-between items-center transition-colors">
             <div>
-                <p class="text-xs text-gray-400 font-medium mb-0.5">Total Saldo</p>
+                <p class="text-xs text-gray-400 font-medium mb-0.5">Total Saldo Aktif</p>
                 <h1 class="text-2xl font-bold text-gray-800 dark:text-white" id="displayBalance">Rp 0</h1>
             </div>
-            <div class="w-10 h-10 rounded-full bg-gray-200 dark:bg-surface overflow-hidden border-2 border-white dark:border-gray-700">
+            <!-- Profile Trigger -->
+            <button onclick="toggleProfile(true)" class="w-10 h-10 rounded-full bg-gray-200 dark:bg-surface overflow-hidden border-2 border-white dark:border-gray-700 active:scale-90 transition-transform">
                 <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Felix" alt="User" />
-            </div>
+            </button>
         </header>
 
         <!-- DASHBOARD TAB -->
         <main id="dashboard" class="tab-content px-6 space-y-6 animate-fade-in">
-            <!-- Summary Cards -->
+            <!-- Cards -->
             <div class="grid grid-cols-2 gap-4">
-                <div class="bg-emerald-50 dark:bg-emerald-900/10 p-4 rounded-3xl border border-emerald-100 dark:border-emerald-900/20">
-                    <div class="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-600 mb-3">
-                        <i class="fa-solid fa-arrow-down"></i>
+                <div class="bg-emerald-50 dark:bg-emerald-900/10 p-4 rounded-3xl border border-emerald-100 dark:border-emerald-900/20 shadow-sm">
+                    <div class="flex justify-between items-start mb-2">
+                        <div class="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-600">
+                            <i class="fa-solid fa-arrow-down"></i>
+                        </div>
+                        <i class="fa-solid fa-ellipsis text-emerald-200"></i>
                     </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400">Pemasukan</p>
-                    <p class="text-lg font-bold text-emerald-600" id="displayIncome">0</p>
+                    <p class="text-lg font-bold text-emerald-600 truncate" id="displayIncome">0</p>
                 </div>
-                <div class="bg-rose-50 dark:bg-rose-900/10 p-4 rounded-3xl border border-rose-100 dark:border-rose-900/20">
-                    <div class="w-8 h-8 rounded-full bg-rose-100 dark:bg-rose-900/30 flex items-center justify-center text-rose-600 mb-3">
-                        <i class="fa-solid fa-arrow-up"></i>
+                <div class="bg-rose-50 dark:bg-rose-900/10 p-4 rounded-3xl border border-rose-100 dark:border-rose-900/20 shadow-sm">
+                    <div class="flex justify-between items-start mb-2">
+                        <div class="w-8 h-8 rounded-full bg-rose-100 dark:bg-rose-900/30 flex items-center justify-center text-rose-600">
+                            <i class="fa-solid fa-arrow-up"></i>
+                        </div>
+                        <i class="fa-solid fa-ellipsis text-rose-200"></i>
                     </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400">Pengeluaran</p>
-                    <p class="text-lg font-bold text-rose-600" id="displayExpense">0</p>
+                    <p class="text-lg font-bold text-rose-600 truncate" id="displayExpense">0</p>
                 </div>
             </div>
 
-            <!-- Chart & Stats -->
+            <!-- Chart -->
             <div class="bg-white dark:bg-surface p-6 rounded-[2rem] shadow-sm relative overflow-hidden">
                 <div class="flex justify-between items-center mb-4">
-                    <h3 class="font-bold">Analisis</h3>
-                    <span class="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded-full">Bulan Ini</span>
+                    <h3 class="font-bold">Ringkasan</h3>
+                    <span class="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded-full text-gray-500">Realtime</span>
                 </div>
                 <div class="flex items-center gap-6">
                     <div class="w-24 h-24 relative">
                         <canvas id="balanceChart"></canvas>
                     </div>
-                    <div class="flex-1 space-y-2">
+                    <div class="flex-1 space-y-3">
                         <div class="flex items-center gap-2 text-xs">
-                            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Pemasukan
+                            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> 
+                            <span class="text-gray-500">Pemasukan</span>
                         </div>
                         <div class="flex items-center gap-2 text-xs">
-                            <span class="w-2 h-2 rounded-full bg-rose-500"></span> Pengeluaran
+                            <span class="w-2 h-2 rounded-full bg-rose-500"></span> 
+                            <span class="text-gray-500">Pengeluaran</span>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <!-- Recent Transactions Header -->
             <div class="flex justify-between items-end">
-                <h3 class="font-bold text-lg">Transaksi</h3>
-                <button onclick="switchTab('history')" class="text-sm text-primary">Lihat Semua</button>
+                <h3 class="font-bold text-lg">Terbaru</h3>
+                <button onclick="switchTab('history')" class="text-sm text-primary font-medium">Lihat Semua</button>
             </div>
-
-            <!-- Transaction List -->
+            
+            <!-- Skeleton Loading -->
             <div id="loadingSkeleton" class="space-y-3 hidden">
-                <div class="h-16 bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse"></div>
-                <div class="h-16 bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse"></div>
+                <div class="h-16 bg-gray-200 dark:bg-gray-800 rounded-2xl animate-pulse"></div>
+                <div class="h-16 bg-gray-200 dark:bg-gray-800 rounded-2xl animate-pulse"></div>
             </div>
-            <div id="transactionList" class="pb-20">
-                <!-- Data will be injected here -->
-            </div>
+
+            <!-- List Container (Shared with History) -->
+            <div id="transactionList" class="pb-20 min-h-[100px]"></div>
         </main>
 
-        <!-- HISTORY TAB (Full List) -->
+        <!-- HISTORY TAB (With Filters) -->
         <main id="history" class="tab-content hidden px-6 pb-24">
-             <div class="sticky top-20 bg-gray-50 dark:bg-dark z-20 py-2 mb-4">
-                <input type="text" placeholder="Cari transaksi..." class="w-full bg-white dark:bg-surface border-none rounded-2xl py-3 px-4 shadow-sm focus:ring-2 focus:ring-primary outline-none text-sm">
+             <!-- Search & Filters -->
+             <div class="sticky top-20 bg-gray-50 dark:bg-dark z-20 py-2 space-y-3 mb-4">
+                <div class="relative">
+                    <i class="fa-solid fa-search absolute left-4 top-3.5 text-gray-400"></i>
+                    <input type="text" id="searchInput" onkeyup="applyFilters()" placeholder="Cari transaksi..." 
+                        class="w-full bg-white dark:bg-surface border-none rounded-2xl py-3 pl-11 pr-4 shadow-sm focus:ring-2 focus:ring-primary outline-none text-sm">
+                </div>
+                
+                <!-- Horizontal Filter Scroll -->
+                <div class="flex gap-2 overflow-x-auto hide-scrollbar pb-1">
+                    <select id="filterMonth" onchange="applyFilters()" class="bg-white dark:bg-surface px-4 py-2 rounded-xl text-xs font-medium border-none shadow-sm outline-none min-w-[120px]">
+                        <option value="all">Semua Bulan</option>
+                    </select>
+                    <select id="filterType" onchange="applyFilters()" class="bg-white dark:bg-surface px-4 py-2 rounded-xl text-xs font-medium border-none shadow-sm outline-none">
+                        <option value="all">Semua Tipe</option>
+                        <option value="income">Pemasukan</option>
+                        <option value="expense">Pengeluaran</option>
+                    </select>
+                </div>
              </div>
-             <!-- Content same as dashboard list, but fuller -->
-             <div class="text-center text-gray-400 mt-10">
-                 <i class="fa-solid fa-layer-group text-3xl mb-2"></i>
-                 <p class="text-sm">Gunakan pencarian untuk filter</p>
-                 <p class="text-xs opacity-50 mt-1">Data ditampilkan sama dengan Dashboard</p>
+
+             <div class="flex justify-between items-center mb-4 text-xs text-gray-400">
+                <span id="dataCount">0 Transaksi</span>
+                <span>Urut: Terbaru</span>
+             </div>
+
+             <div id="historyList" class="space-y-3">
+                 <div class="text-center mt-10 text-gray-400 text-sm">
+                     <p>Data dimuat ulang saat berpindah tab...</p>
+                 </div>
              </div>
         </main>
 
-        <!-- ADD TRANSACTION MODAL (Bottom Sheet Style) -->
+        <!-- ADD TRANSACTION SHEET -->
         <div id="addModal" class="fixed inset-0 z-50 hidden bg-black/40 backdrop-blur-sm flex items-end">
             <div class="bg-white dark:bg-surface w-full rounded-t-[2rem] p-6 pb-8 transform translate-y-full transition-transform duration-300">
                 <div class="w-12 h-1 bg-gray-300 rounded-full mx-auto mb-6"></div>
+                
                 <div class="flex justify-between items-center mb-6">
-                    <h2 class="text-xl font-bold">Tambah Baru</h2>
+                    <h2 class="text-xl font-bold">Input Data</h2>
                     <button onclick="toggleAddModal(false)" class="w-8 h-8 bg-gray-100 dark:bg-gray-700 rounded-full flex items-center justify-center">
                         <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
 
                 <form id="transactionForm" onsubmit="handleAddTransaction(event)" class="space-y-4">
-                    <!-- Switcher Income/Expense -->
                     <div class="bg-gray-100 dark:bg-dark p-1 rounded-xl flex">
                         <label class="flex-1 cursor-pointer">
                             <input type="radio" name="type" value="income" checked class="peer sr-only" onchange="toggleCategoryOptions()">
-                            <div class="py-2.5 text-center text-sm font-medium rounded-lg text-gray-500 peer-checked:bg-white peer-checked:dark:bg-surface peer-checked:text-emerald-600 peer-checked:shadow-sm transition-all">Pemasukan</div>
+                            <div class="py-3 text-center text-sm font-bold rounded-lg text-gray-500 peer-checked:bg-white peer-checked:dark:bg-surface peer-checked:text-emerald-600 peer-checked:shadow-md transition-all">Pemasukan</div>
                         </label>
                         <label class="flex-1 cursor-pointer">
                             <input type="radio" name="type" value="expense" class="peer sr-only" onchange="toggleCategoryOptions()">
-                            <div class="py-2.5 text-center text-sm font-medium rounded-lg text-gray-500 peer-checked:bg-white peer-checked:dark:bg-surface peer-checked:text-rose-600 peer-checked:shadow-sm transition-all">Pengeluaran</div>
+                            <div class="py-3 text-center text-sm font-bold rounded-lg text-gray-500 peer-checked:bg-white peer-checked:dark:bg-surface peer-checked:text-rose-600 peer-checked:shadow-md transition-all">Pengeluaran</div>
                         </label>
                     </div>
 
                     <div class="grid grid-cols-2 gap-3">
                         <div class="bg-gray-50 dark:bg-dark rounded-2xl px-4 py-2 border border-transparent focus-within:border-primary transition-colors">
-                            <label class="text-[10px] text-gray-400 uppercase tracking-wider">Tanggal</label>
-                            <input type="date" id="date" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0">
+                            <label class="text-[10px] text-gray-400 uppercase font-bold">Tanggal</label>
+                            <input type="date" id="date" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0 font-medium">
                         </div>
                         <div class="bg-gray-50 dark:bg-dark rounded-2xl px-4 py-2 border border-transparent focus-within:border-primary transition-colors">
-                            <label class="text-[10px] text-gray-400 uppercase tracking-wider">Kategori</label>
-                            <select id="category" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0"></select>
+                            <label class="text-[10px] text-gray-400 uppercase font-bold">Kategori</label>
+                            <select id="category" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0 font-medium"></select>
                         </div>
                     </div>
 
                     <div class="bg-gray-50 dark:bg-dark rounded-2xl px-4 py-3 border border-transparent focus-within:border-primary transition-colors">
-                         <label class="text-[10px] text-gray-400 uppercase tracking-wider">Nominal (Rp)</label>
-                         <input type="number" id="amount" placeholder="0" class="w-full bg-transparent border-none p-0 text-xl font-bold focus:ring-0" required>
+                         <label class="text-[10px] text-gray-400 uppercase font-bold">Nominal (Rp)</label>
+                         <input type="number" id="amount" placeholder="0" class="w-full bg-transparent border-none p-0 text-2xl font-bold focus:ring-0 text-primary" required>
                     </div>
 
                     <div class="bg-gray-50 dark:bg-dark rounded-2xl px-4 py-2 border border-transparent focus-within:border-primary transition-colors">
-                        <label class="text-[10px] text-gray-400 uppercase tracking-wider">Catatan</label>
-                        <input type="text" id="note" placeholder="Contoh: Makan siang" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0">
+                        <label class="text-[10px] text-gray-400 uppercase font-bold">Catatan</label>
+                        <input type="text" id="note" placeholder="Ket. singkat" class="w-full bg-transparent border-none p-0 text-sm focus:ring-0 font-medium">
                    </div>
 
-                   <button type="submit" id="submitBtn" class="w-full bg-primary text-white py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/20 active:scale-95 transition-transform mt-2">
-                       Simpan Transaksi
+                   <button type="submit" id="submitBtn" class="w-full bg-primary text-white py-4 rounded-2xl font-bold text-lg shadow-xl shadow-primary/20 active:scale-95 transition-transform mt-2">
+                       Simpan
                    </button>
                 </form>
             </div>
         </div>
 
-        <!-- BOTTOM NAVIGATION BAR (Mobile Style) -->
+        <!-- PROFILE / SETTINGS SHEET -->
+        <div id="profileModal" class="fixed inset-0 z-50 hidden bg-black/40 backdrop-blur-sm flex items-end">
+            <div class="bg-white dark:bg-surface w-full rounded-t-[2rem] p-6 pb-10 transform translate-y-full transition-transform duration-300">
+                <div class="w-12 h-1 bg-gray-300 rounded-full mx-auto mb-8"></div>
+                
+                <div class="flex items-center gap-4 mb-8">
+                    <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Felix" alt="User" class="w-16 h-16 rounded-full border-4 border-gray-100 dark:border-gray-700">
+                    <div>
+                        <h2 class="text-xl font-bold">Pengaturan</h2>
+                        <p class="text-sm text-gray-500">Administrator</p>
+                    </div>
+                </div>
+
+                <div class="space-y-3">
+                    <button onclick="exportData()" class="w-full flex items-center gap-4 p-4 bg-gray-50 dark:bg-dark rounded-2xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left">
+                        <div class="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600">
+                            <i class="fa-solid fa-file-csv"></i>
+                        </div>
+                        <div class="flex-1">
+                            <h4 class="font-bold text-sm">Download Laporan</h4>
+                            <p class="text-xs text-gray-500">Format Excel / CSV</p>
+                        </div>
+                        <i class="fa-solid fa-chevron-right text-gray-300 text-xs"></i>
+                    </button>
+
+                    <button onclick="toggleDarkMode()" class="w-full flex items-center gap-4 p-4 bg-gray-50 dark:bg-dark rounded-2xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left">
+                        <div class="w-10 h-10 rounded-full bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center text-purple-600">
+                            <i class="fa-solid fa-moon"></i>
+                        </div>
+                        <div class="flex-1">
+                            <h4 class="font-bold text-sm">Tampilan Gelap</h4>
+                            <p class="text-xs text-gray-500">Ganti tema aplikasi</p>
+                        </div>
+                        <i class="fa-solid fa-toggle-on text-gray-300 text-xl"></i>
+                    </button>
+
+                    <button onclick="handleLogout()" class="w-full flex items-center gap-4 p-4 bg-red-50 dark:bg-red-900/10 rounded-2xl hover:bg-red-100 dark:hover:bg-red-900/20 transition-colors text-left mt-6">
+                        <div class="w-10 h-10 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-600">
+                            <i class="fa-solid fa-arrow-right-from-bracket"></i>
+                        </div>
+                        <div class="flex-1">
+                            <h4 class="font-bold text-sm text-red-600">Keluar Aplikasi</h4>
+                            <p class="text-xs text-red-400">Kunci kembali sesi ini</p>
+                        </div>
+                    </button>
+                </div>
+                
+                <button onclick="toggleProfile(false)" class="w-full mt-6 py-3 text-sm font-bold text-gray-400">Tutup</button>
+            </div>
+        </div>
+
+        <!-- NAV BAR -->
         <nav class="fixed bottom-0 w-full glass-nav border-t border-gray-200/50 dark:border-gray-800/50 pb-safe pt-2 px-6 flex justify-between items-center z-40 text-gray-400">
-            <button onclick="switchTab('dashboard')" id="btn-dashboard" class="nav-btn flex flex-col items-center gap-1 p-2 text-primary transition-colors">
+            <button onclick="switchTab('dashboard')" id="btn-dashboard" class="nav-btn flex flex-col items-center gap-1 p-2 text-primary transition-colors w-16">
                 <i class="fa-solid fa-house text-xl"></i>
                 <span class="text-[10px] font-medium">Home</span>
             </button>
             
-            <!-- Floating Action Button (FAB) Center -->
             <button onclick="toggleAddModal(true)" class="bg-primary text-white w-14 h-14 rounded-full flex items-center justify-center -mt-8 shadow-xl shadow-primary/40 active:scale-90 transition-transform border-4 border-gray-50 dark:border-dark">
                 <i class="fa-solid fa-plus text-xl"></i>
             </button>
 
-            <button onclick="switchTab('history')" id="btn-history" class="nav-btn flex flex-col items-center gap-1 p-2 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
+            <button onclick="switchTab('history')" id="btn-history" class="nav-btn flex flex-col items-center gap-1 p-2 hover:text-gray-600 dark:hover:text-gray-200 transition-colors w-16">
                 <i class="fa-solid fa-clock-rotate-left text-xl"></i>
                 <span class="text-[10px] font-medium">Riwayat</span>
             </button>
         </nav>
 
-        <!-- Toast -->
-        <div id="toast" class="fixed top-6 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-xl z-[60] flex items-center gap-3 transition-all duration-300 -translate-y-20 opacity-0 whitespace-nowrap">
+        <!-- Toast Notification -->
+        <div id="toast" class="fixed top-6 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-xl z-[110] flex items-center gap-3 transition-all duration-300 -translate-y-20 opacity-0 whitespace-nowrap">
             <i class="fa-solid fa-circle-check text-green-400"></i>
             <span class="text-sm font-medium">Berhasil</span>
         </div>
 
     </div>
-    
-    <style>
-        /* Safe Area for iPhone X and newer */
-        .pb-safe { padding-bottom: env(safe-area-inset-bottom, 20px); }
-        .pt-safe { padding-top: env(safe-area-inset-top, 20px); }
-    </style>
 </body>
 </html>
